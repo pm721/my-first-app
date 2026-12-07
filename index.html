@@ -51,30 +51,78 @@
     .status { min-height: 18px; margin-top: 12px; font-size: 13px; opacity: 0.75; }
     .status.error { color: #ffb4b4; opacity: 1; }
     button:disabled { opacity: 0.5; cursor: default; }
+    .hidden { display: none; }
+    form { text-align: left; }
+    label { display: block; font-size: 14px; opacity: 0.85; margin-bottom: 6px; }
+    input {
+      width: 100%;
+      padding: 12px 14px;
+      margin-bottom: 16px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      background: rgba(255, 255, 255, 0.1);
+      color: #fff;
+      font-size: 16px;
+    }
+    input:focus { outline: 2px solid #fff; outline-offset: 1px; }
+    .who { font-size: 14px; opacity: 0.8; margin-bottom: 4px; word-break: break-all; }
   </style>
 </head>
 <body>
   <div class="card">
     <h1>Hello! My app is live.</h1>
     <div class="date" id="today"></div>
-    <p>This page is running on the internet. Tap the button to test that it works.</p>
-    <div class="count" id="count">…</div>
-    <button id="tapBtn" onclick="addOne()" disabled>Tap me</button>
-    <button id="resetBtn" class="secondary" onclick="resetCount()" disabled>Reset to zero</button>
-    <div class="status" id="status">Loading the shared count…</div>
-    <div class="version">Version 4</div>
+
+    <!-- Shown when nobody is signed in -->
+    <div id="signedOut" class="hidden">
+      <p>Sign in to see and use the shared counter.</p>
+      <form id="signInForm">
+        <label for="email">Email</label>
+        <input id="email" type="email" autocomplete="email" required>
+        <label for="password">Password</label>
+        <input id="password" type="password" autocomplete="current-password" required>
+        <button id="signInBtn" type="submit">Sign in</button>
+      </form>
+    </div>
+
+    <!-- Shown only when signed in -->
+    <div id="signedIn" class="hidden">
+      <div class="who" id="who"></div>
+      <div class="count" id="count">…</div>
+      <button id="tapBtn" onclick="addOne()" disabled>Tap me</button>
+      <button id="resetBtn" class="secondary" onclick="resetCount()" disabled>Reset to zero</button>
+      <button id="signOutBtn" class="secondary" onclick="signOut()">Sign out</button>
+    </div>
+
+    <div class="status" id="status">Checking sign-in…</div>
+    <div class="version">Version 5</div>
   </div>
 
+  <!-- Official Supabase library (handles sign-in, sessions and token refresh).
+       The integrity hash makes the browser refuse the file if the CDN ever serves anything else. -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"
+          integrity="sha384-52qrr4g2otI6DO3GY9aVkrMvpcIQmZsUFXzMF3SqV/x7cWDxfdXmNBaNj1lio1MV"
+          crossorigin="anonymous"></script>
   <script>
     // Supabase connection. The publishable key is designed to be public;
-    // what visitors can do is limited by the rules in supabase/counter.sql.
-    const SUPABASE_URL = "https://exznptatsrcjmxpihkfj.supabase.co/rest/v1";
+    // what visitors can do is limited by the rules in supabase/counter.sql
+    // (since Version 5: only signed-in users can read or change the counter).
+    const SUPABASE_URL = "https://exznptatsrcjmxpihkfj.supabase.co";
     const SUPABASE_KEY = "sb_publishable_sRbF5Tj4_z9rI9XCoVx5lw_L4zPX39g";
+    if (!window.supabase) {
+      document.getElementById("status").textContent = "Couldn't load the Supabase library. Check your connection and refresh.";
+      document.getElementById("status").className = "status error";
+      throw new Error("supabase-js failed to load");
+    }
+    const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
     const countEl = document.getElementById("count");
     const statusEl = document.getElementById("status");
+    const signedOutEl = document.getElementById("signedOut");
+    const signedInEl = document.getElementById("signedIn");
     const buttons = [document.getElementById("tapBtn"), document.getElementById("resetBtn")];
     let pending = 0;
+    let signedIn = false;
 
     function showCount(value) {
       countEl.textContent = value;
@@ -85,21 +133,66 @@
       statusEl.className = isError ? "status error" : "status";
     }
 
-    async function supabase(path, options) {
-      const res = await fetch(SUPABASE_URL + path, {
-        ...options,
-        headers: { apikey: SUPABASE_KEY, "Content-Type": "application/json" }
-      });
-      if (!res.ok) throw new Error("Supabase returned " + res.status + ": " + (await res.text()));
-      return res.json();
+    // ---- Sign in / sign out ----
+
+    function showSignedIn(user) {
+      signedIn = true;
+      document.getElementById("who").textContent = "Signed in as " + user.email;
+      signedOutEl.classList.add("hidden");
+      signedInEl.classList.remove("hidden");
+      loadCount();
     }
 
+    function showSignedOut() {
+      signedIn = false;
+      countEl.textContent = "…";
+      buttons.forEach(b => b.disabled = true);
+      signedInEl.classList.add("hidden");
+      signedOutEl.classList.remove("hidden");
+      showStatus("");
+    }
+
+    document.getElementById("signInForm").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const btn = document.getElementById("signInBtn");
+      btn.disabled = true;
+      showStatus("Signing in…");
+      const { error } = await db.auth.signInWithPassword({
+        email: document.getElementById("email").value.trim(),
+        password: document.getElementById("password").value
+      });
+      btn.disabled = false;
+      if (error) {
+        showStatus("Couldn't sign in: " + error.message, true);
+      } else {
+        document.getElementById("password").value = "";
+      }
+      // On success, onAuthStateChange below switches the screen.
+    });
+
+    async function signOut() {
+      const { error } = await db.auth.signOut();
+      if (error) showStatus("Couldn't sign out: " + error.message, true);
+    }
+
+    // Runs on page load (with any saved session) and whenever someone signs in or out.
+    db.auth.onAuthStateChange((event, session) => {
+      // Defer, as Supabase recommends: don't call Supabase from inside this callback directly.
+      setTimeout(() => {
+        if (session && session.user) showSignedIn(session.user);
+        else showSignedOut();
+      }, 0);
+    });
+
+    // ---- The counter ----
+
     async function loadCount() {
-      if (pending > 0) return; // don't overwrite the number while a tap is being saved
+      if (!signedIn || pending > 0) return; // don't overwrite the number while a tap is being saved
       try {
-        const rows = await supabase("/counter?id=eq.1&select=value");
-        if (!rows.length) throw new Error("The counter row is missing. Run supabase/counter.sql.");
-        if (pending === 0) showCount(rows[0].value);
+        const { data, error } = await db.from("counter").select("value").eq("id", 1).maybeSingle();
+        if (error) throw error;
+        if (!data) throw new Error("The counter row is missing or you are not allowed to read it. Run supabase/counter.sql.");
+        if (pending === 0 && signedIn) showCount(data.value);
         buttons.forEach(b => b.disabled = false);
         showStatus("");
       } catch (err) {
@@ -111,8 +204,9 @@
     async function change(rpcName) {
       pending++;
       try {
-        const value = await supabase("/rpc/" + rpcName, { method: "POST", body: "{}" });
-        showCount(value);
+        const { data, error } = await db.rpc(rpcName);
+        if (error) throw error;
+        showCount(data);
         showStatus("");
       } catch (err) {
         console.error(err);
@@ -125,8 +219,7 @@
     function addOne() { change("increment_counter"); }
     function resetCount() { change("reset_counter"); }
 
-    // Load now, then check for taps from other devices every 5 seconds.
-    loadCount();
+    // While signed in, check for taps from other devices every 5 seconds.
     setInterval(() => { if (!document.hidden) loadCount(); }, 5000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) loadCount(); });
     document.getElementById("today").textContent = new Date().toLocaleDateString(undefined, {
