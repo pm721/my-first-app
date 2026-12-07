@@ -40,16 +40,25 @@
       width: 100%;
     }
     button:active { transform: scale(0.98); }
+    .date { font-size: 15px; opacity: 0.7; margin-bottom: 16px; }
+    button.secondary {
+      background: transparent;
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.4);
+      margin-top: 12px;
+    }
     .version { margin-top: 24px; font-size: 13px; opacity: 0.6; }
   </style>
 </head>
 <body>
   <div class="card">
     <h1>Hello! My app is live.</h1>
+    <div class="date" id="today"></div>
     <p>This page is running on the internet. Tap the button to test that it works.</p>
     <div class="count" id="count">0</div>
     <button onclick="addOne()">Tap me</button>
-    <div class="version">Version 2</div>
+    <button class="secondary" onclick="resetCount()">Reset to zero</button>
+    <div class="version">Version 3</div>
   </div>
 
   <script>
@@ -58,6 +67,13 @@
       count = count + 1;
       document.getElementById("count").textContent = count;
     }
+    function resetCount() {
+      count = 0;
+      document.getElementById("count").textContent = count;
+    }
+    document.getElementById("today").textContent = new Date().toLocaleDateString(undefined, {
+      weekday: "long", year: "numeric", month: "long", day: "numeric"
+    });
   </script>
 </body>
 </html>
