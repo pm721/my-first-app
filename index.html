@@ -48,6 +48,9 @@
       margin-top: 12px;
     }
     .version { margin-top: 24px; font-size: 13px; opacity: 0.6; }
+    .status { min-height: 18px; margin-top: 12px; font-size: 13px; opacity: 0.75; }
+    .status.error { color: #ffb4b4; opacity: 1; }
+    button:disabled { opacity: 0.5; cursor: default; }
   </style>
 </head>
 <body>
@@ -55,22 +58,77 @@
     <h1>Hello! My app is live.</h1>
     <div class="date" id="today"></div>
     <p>This page is running on the internet. Tap the button to test that it works.</p>
-    <div class="count" id="count">0</div>
-    <button onclick="addOne()">Tap me</button>
-    <button class="secondary" onclick="resetCount()">Reset to zero</button>
-    <div class="version">Version 3</div>
+    <div class="count" id="count">…</div>
+    <button id="tapBtn" onclick="addOne()" disabled>Tap me</button>
+    <button id="resetBtn" class="secondary" onclick="resetCount()" disabled>Reset to zero</button>
+    <div class="status" id="status">Loading the shared count…</div>
+    <div class="version">Version 4</div>
   </div>
 
   <script>
-    let count = 0;
-    function addOne() {
-      count = count + 1;
-      document.getElementById("count").textContent = count;
+    // Supabase connection. The publishable key is designed to be public;
+    // what visitors can do is limited by the rules in supabase/counter.sql.
+    const SUPABASE_URL = "https://exznptatsrcjmxpihkfj.supabase.co/rest/v1";
+    const SUPABASE_KEY = "sb_publishable_sRbF5Tj4_z9rI9XCoVx5lw_L4zPX39g";
+
+    const countEl = document.getElementById("count");
+    const statusEl = document.getElementById("status");
+    const buttons = [document.getElementById("tapBtn"), document.getElementById("resetBtn")];
+    let pending = 0;
+
+    function showCount(value) {
+      countEl.textContent = value;
     }
-    function resetCount() {
-      count = 0;
-      document.getElementById("count").textContent = count;
+
+    function showStatus(text, isError) {
+      statusEl.textContent = text;
+      statusEl.className = isError ? "status error" : "status";
     }
+
+    async function supabase(path, options) {
+      const res = await fetch(SUPABASE_URL + path, {
+        ...options,
+        headers: { apikey: SUPABASE_KEY, "Content-Type": "application/json" }
+      });
+      if (!res.ok) throw new Error("Supabase returned " + res.status + ": " + (await res.text()));
+      return res.json();
+    }
+
+    async function loadCount() {
+      if (pending > 0) return; // don't overwrite the number while a tap is being saved
+      try {
+        const rows = await supabase("/counter?id=eq.1&select=value");
+        if (!rows.length) throw new Error("The counter row is missing. Run supabase/counter.sql.");
+        if (pending === 0) showCount(rows[0].value);
+        buttons.forEach(b => b.disabled = false);
+        showStatus("");
+      } catch (err) {
+        console.error(err);
+        showStatus("Couldn't load the shared count. " + err.message, true);
+      }
+    }
+
+    async function change(rpcName) {
+      pending++;
+      try {
+        const value = await supabase("/rpc/" + rpcName, { method: "POST", body: "{}" });
+        showCount(value);
+        showStatus("");
+      } catch (err) {
+        console.error(err);
+        showStatus("Couldn't save. Check your connection and try again.", true);
+      } finally {
+        pending--;
+      }
+    }
+
+    function addOne() { change("increment_counter"); }
+    function resetCount() { change("reset_counter"); }
+
+    // Load now, then check for taps from other devices every 5 seconds.
+    loadCount();
+    setInterval(() => { if (!document.hidden) loadCount(); }, 5000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) loadCount(); });
     document.getElementById("today").textContent = new Date().toLocaleDateString(undefined, {
       weekday: "long", year: "numeric", month: "long", day: "numeric"
     });
