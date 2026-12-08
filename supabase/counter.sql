@@ -1,5 +1,6 @@
--- Shared counter for my-first-app.
--- Run this once in Supabase: Dashboard -> SQL Editor -> New query -> paste -> Run.
+-- Shared counter for my-first-app (Version 5: signed-in users only).
+-- Run this in Supabase: Dashboard -> SQL Editor -> New query -> paste -> Run.
+-- It is safe to run more than once, and safe to run on a database set up by Version 4.
 
 -- 1. A table that holds exactly one row: the counter.
 create table if not exists public.counter (
@@ -11,40 +12,68 @@ insert into public.counter (id, value)
 values (1, 0)
 on conflict (id) do nothing;
 
--- 2. Access rules: anyone may READ the counter, nobody may write the table directly.
+-- 2. Access rules: only SIGNED-IN users may read the counter,
+--    and nobody may write the table directly.
 alter table public.counter enable row level security;
 
+-- Remove the Version 4 rule that let anyone read it.
 drop policy if exists "Anyone can read the counter" on public.counter;
-create policy "Anyone can read the counter"
+
+drop policy if exists "Signed-in users can read the counter" on public.counter;
+create policy "Signed-in users can read the counter"
   on public.counter
   for select
-  to anon, authenticated
+  to authenticated
   using (true);
 
-grant select on public.counter to anon, authenticated;
+-- Signed-out visitors (the "anon" role) get no access to the table at all.
+-- Signed-in users get read access only; changes go through the functions below.
+revoke all    on public.counter from anon, authenticated;
+grant  select on public.counter to authenticated;
 
 -- 3. The only ways to change it: add one, or reset to zero.
---    These run with the owner's rights, so visitors can do exactly these two things
---    and cannot set the counter to any other value.
+--    These run with the owner's rights, so signed-in users can do exactly these
+--    two things and cannot set the counter to any other value.
+--    The check inside each function is a second lock: even if someone later
+--    grants the function to signed-out visitors by mistake, it still refuses them.
 create or replace function public.increment_counter()
 returns bigint
-language sql
+language plpgsql
 security definer
 set search_path = ''
 as $$
-  update public.counter set value = value + 1 where id = 1 returning value;
+declare
+  new_value bigint;
+begin
+  if auth.uid() is null then
+    raise exception 'You must be signed in to change the counter'
+      using errcode = '42501';
+  end if;
+  update public.counter set value = value + 1 where id = 1 returning value into new_value;
+  return new_value;
+end;
 $$;
 
 create or replace function public.reset_counter()
 returns bigint
-language sql
+language plpgsql
 security definer
 set search_path = ''
 as $$
-  update public.counter set value = 0 where id = 1 returning value;
+declare
+  new_value bigint;
+begin
+  if auth.uid() is null then
+    raise exception 'You must be signed in to change the counter'
+      using errcode = '42501';
+  end if;
+  update public.counter set value = 0 where id = 1 returning value into new_value;
+  return new_value;
+end;
 $$;
 
-revoke execute on function public.increment_counter() from public;
-revoke execute on function public.reset_counter()     from public;
-grant  execute on function public.increment_counter() to anon, authenticated;
-grant  execute on function public.reset_counter()     to anon, authenticated;
+-- Only signed-in users may call them.
+revoke execute on function public.increment_counter() from public, anon;
+revoke execute on function public.reset_counter()     from public, anon;
+grant  execute on function public.increment_counter() to authenticated;
+grant  execute on function public.reset_counter()     to authenticated;
